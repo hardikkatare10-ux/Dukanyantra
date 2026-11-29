@@ -34,6 +34,7 @@ import { AdminDashboard } from './marketplace/components/admin/AdminDashboard';
 import { ShopVerificationStatus } from './marketplace/components/common/ShopVerificationStatus';
 import { ConnectivityBanner, ConnectivityProvider } from './context/ConnectivityContext';
 import { pathToShopkeeperTab, shopkeeperTabToPath } from './app/shopkeeperRoutes';
+import PwaUpdatePrompt from './app/PwaUpdatePrompt';
 
 // Icons
 import {
@@ -602,6 +603,7 @@ export default function UnifiedApp() {
       </a>
       <ConnectivityProvider>
         <ConnectivityBanner />
+        <PwaUpdatePrompt />
         <APIProvider apiKey={GOOGLE_MAPS_API_KEY}>
           <UnifiedAuthProvider>
             <AuthProvider>

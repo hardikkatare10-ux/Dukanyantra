@@ -610,6 +610,8 @@ export async function processAtomicOrder(input: PlaceOrderInput): Promise<OrderP
             stockQuantity: newStock,
             isAvailable: newStock > 0,
             updatedAt: new Date().toISOString(),
+            stockAdjustmentOrderId: orderId,
+            stockAdjustmentItemIndex: i,
           });
         }
 

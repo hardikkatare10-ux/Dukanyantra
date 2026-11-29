@@ -35,6 +35,7 @@ export default defineConfig(() => {
     VitePWA({
       strategies: 'generateSW',
       registerType: 'prompt',
+      injectRegister: null,
       manifest: {
         name: 'DukanYantra',
         short_name: 'DukanYantra',

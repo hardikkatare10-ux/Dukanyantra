@@ -55,15 +55,39 @@ describe("Firebase connectivity probe", () => {
 
   it("reports Firebase transport failures as cloud unavailable", async () => {
     firestoreMocks.getDocFromServer.mockRejectedValue({ code: "unavailable" });
-    const { checkFirebaseReachability } = await loadConnectivity();
+    const { checkFirebaseReachability, verifyFirebaseConnection } = await loadConnectivity();
 
     await expect(checkFirebaseReachability()).resolves.toBe(false);
+    await expect(verifyFirebaseConnection()).resolves.toMatchObject({
+      status: "ERROR",
+      errorCode: "unavailable",
+      retryable: true,
+    });
   });
 
-  it("treats a server authorization response as proof that Firebase is reachable", async () => {
+  it("surfaces permission failures instead of reporting a successful connection", async () => {
     firestoreMocks.getDocFromServer.mockRejectedValue({ code: "firestore/permission-denied" });
-    const { checkFirebaseReachability } = await loadConnectivity();
+    const { checkFirebaseReachability, verifyFirebaseConnection } = await loadConnectivity();
 
-    await expect(checkFirebaseReachability()).resolves.toBe(true);
+    await expect(checkFirebaseReachability()).resolves.toBe(false);
+    await expect(verifyFirebaseConnection()).resolves.toMatchObject({
+      status: "ERROR",
+      errorCode: "firestore/permission-denied",
+      retryable: false,
+    });
+  });
+
+  it("returns an explicit timeout instead of staying in a pending check", async () => {
+    vi.useFakeTimers();
+    firestoreMocks.getDocFromServer.mockImplementation(() => new Promise(() => {}));
+    const { verifyFirebaseConnection } = await loadConnectivity();
+
+    const check = verifyFirebaseConnection();
+    await vi.advanceTimersByTimeAsync(8_000);
+    await expect(check).resolves.toMatchObject({
+      status: "ERROR",
+      errorCode: "firestore/timeout",
+      retryable: true,
+    });
   });
 });

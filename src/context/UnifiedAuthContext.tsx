@@ -419,10 +419,10 @@ export const UnifiedAuthProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const logout = async () => {
     setIsLoading(true);
     try {
-      await flushPending();
+      const synced = await flushPending();
       stopSync();
       await signOut(auth);
-      clearLocalBusinessData();
+      if (synced) clearLocalBusinessData();
       setCurrentUser(null);
       setFirebaseUser(null);
       setActiveMode('consumer');

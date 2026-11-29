@@ -51,7 +51,7 @@ service firebase.storage {
 
     // Business logos, private documents
     match /users/{userId}/{allPaths=**} {
-      allow read: if isSignedIn();
+      allow read: if isSignedIn() && (request.auth.uid == userId || isAdmin());
       allow write: if isSignedIn()
                    && request.auth.uid == userId
                    && request.resource.size < 5 * 1024 * 1024
@@ -61,16 +61,18 @@ service firebase.storage {
     // Public shop banners and product images
     match /shops/{shopId}/{allPaths=**} {
       allow read: if true;
-      allow write: if isSignedIn()
-                   && request.resource.size < 5 * 1024 * 1024
-                   && request.resource.contentType.matches('image/.*');
+      allow create, update: if isAdmin()
+                            && request.resource.size < 5 * 1024 * 1024
+                            && request.resource.contentType.matches('image/.*');
+      allow delete: if isAdmin();
     }
 
     match /products/{productId}/{allPaths=**} {
       allow read: if true;
-      allow write: if isSignedIn()
-                   && request.resource.size < 5 * 1024 * 1024
-                   && request.resource.contentType.matches('image/.*');
+      allow create, update: if isAdmin()
+                            && request.resource.size < 5 * 1024 * 1024
+                            && request.resource.contentType.matches('image/.*');
+      allow delete: if isAdmin();
     }
 
     match /{allPaths=**} {

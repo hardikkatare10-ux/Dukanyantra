@@ -592,6 +592,26 @@ service cloud.firestore {
             == restoredOrder.stockRestoration[productId].quantity;
       }
 
+      function validOrderStockDecrease() {
+        let orderId = incoming().stockAdjustmentOrderId;
+        let itemIndex = incoming().stockAdjustmentItemIndex;
+        let orderPath = /databases/$(database)/documents/orders/$(orderId);
+        let createdOrder = getAfter(orderPath).data;
+        return orderId is string
+          && itemIndex is int
+          && !exists(orderPath)
+          && existsAfter(orderPath)
+          && createdOrder.customerId == request.auth.uid
+          && createdOrder.shopId == existing().shopId
+          && createdOrder.status == 'pending_confirmation'
+          && createdOrder.items is list
+          && itemIndex >= 0
+          && itemIndex < createdOrder.items.size()
+          && createdOrder.items[itemIndex].productId == productId
+          && createdOrder.items[itemIndex].quantity
+            == existing().stockQuantity - incoming().stockQuantity;
+      }
+
       // Consumers and marketplace visitors can freely browse catalog
       allow read: if true;
 
@@ -610,10 +630,15 @@ service cloud.firestore {
           && incoming().ownerId == existing().ownerId
           && incoming().shopId == existing().shopId
           && ownsVerifiedShop(existing().shopId))
-        || (incoming().diff(existing()).affectedKeys().hasOnly(['stockQuantity', 'isAvailable', 'updatedAt'])
+        || (incoming().diff(existing()).affectedKeys().hasOnly([
+              'stockQuantity', 'isAvailable', 'updatedAt',
+              'stockAdjustmentOrderId', 'stockAdjustmentItemIndex'
+            ])
             && incoming().stockQuantity is number
             && incoming().stockQuantity >= 0
-            && incoming().stockQuantity <= existing().stockQuantity)
+            && incoming().stockQuantity < existing().stockQuantity
+            && incoming().isAvailable == (incoming().stockQuantity > 0)
+            && validOrderStockDecrease())
         || (
           incoming().diff(existing()).affectedKeys().hasOnly([
             'stockQuantity', 'isAvailable', 'updatedAt', 'stockRestoreOrderId'

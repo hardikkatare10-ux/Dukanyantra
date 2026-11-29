@@ -135,13 +135,13 @@ export default function FirebaseGate({
       !synced &&
       !window.confirm(
         "Some recent changes haven't been uploaded yet (you may be offline). " +
-          "Signing out now will lose them from this device. Sign out anyway?"
+          "The local copy and pending sync will be kept on this device. Sign out anyway?"
       )
     ) {
       return;
     }
     stopSync();
-    clearLocalBusinessData();
+    if (synced) clearLocalBusinessData();
     await signOut(auth!);
   };
 

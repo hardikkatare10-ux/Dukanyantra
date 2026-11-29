@@ -17,18 +17,33 @@ This is account backup/sync of app state. It is not yet a normalized, multi-shop
 it does not automatically make separate users share products or inventory. Each signed-in Firebase
 UID has its own private sync area. Do not use this design alone for a shared marketplace.
 
-## 1. Create a Firebase project and web app
+## 1. Keep the existing Firebase project and web app
 
-1. Open https://console.firebase.google.com/ and create/select your project.
-2. Add a Web app in Project settings > General > Your apps.
-3. Copy the web app configuration values into a local `.env.local` file.
-4. Enable Authentication > Sign-in method > Email/Password.
-5. Create a Cloud Firestore database.
-6. If you use Firebase Storage, enable it and confirm its billing/plan requirements in Firebase Console.
+1. Select the existing project configured in `firebase-applet-config.json`; do not create or substitute a project for production.
+2. Confirm its Web app and the named Firestore database match that file and `firebase.json`.
+3. Confirm Authentication > Sign-in method > Email/Password is enabled.
+4. Confirm the named Cloud Firestore database exists.
+5. If you use Firebase Storage, confirm it is enabled and review its billing/plan requirements.
 
-Copy `.env.example` to `.env.local`, then fill in the values. Do not commit `.env.local`.
-The Vite `VITE_` values are included in the browser bundle; they are app configuration, not
-private credentials. Never put service-account JSON/private keys in frontend code.
+The project currently embeds its Firebase web configuration in `firebase-applet-config.json`.
+No custom Vercel environment variables are required when deploying that configuration. If you
+choose to override it, provide all of these values together in Vercel and rebuild:
+
+- `VITE_FIREBASE_API_KEY`
+- `VITE_FIREBASE_AUTH_DOMAIN`
+- `VITE_FIREBASE_PROJECT_ID`
+- `VITE_FIREBASE_STORAGE_BUCKET`
+- `VITE_FIREBASE_MESSAGING_SENDER_ID`
+- `VITE_FIREBASE_APP_ID`
+
+`VITE_FIREBASE_MEASUREMENT_ID` and `VITE_FIREBASE_FIRESTORE_DATABASE_ID` are optional overrides.
+These are public Firebase web-app settings, not secrets. Never put service-account JSON/private
+keys in frontend code or `VITE_` variables.
+
+`VITE_GOOGLE_MAPS_API_KEY` is separate from Firebase and is needed for map/location features.
+If those features are used in production, add it to Vercel and restrict the key by the deployed
+site's HTTP referrers and the specific Maps APIs enabled for this app. Its absence does not prevent
+Firestore connectivity.
 
 ## 2. Deploy Firestore rules
 
@@ -46,9 +61,10 @@ If you have enabled Storage and want to use the provided Storage rules:
 npx firebase-tools deploy --only storage
 ```
 
-Review the project selected by `firebase-tools use --add` before deploying. The provided rules
-allow each user to read/write only their own profile and `kv` sync documents. All other paths are
-denied. They match the current app code; do not use open test-mode rules in production.
+Review the project selected by `firebase-tools use --add` before deploying. The rules isolate each
+user's profile and `kv` sync data, and separately define public catalog/health reads plus restricted
+shop, product, order, and verification workflows. Review those rules alongside app changes; do not
+use open test-mode rules in production.
 
 ## 3. Run locally
 
@@ -66,9 +82,9 @@ npm test
 
 ## 4. Configure production hosting
 
-Add the same `VITE_FIREBASE_*` values in your hosting provider's environment-variable settings,
-then rebuild/redeploy. For Vercel, add them under Project > Settings > Environment Variables.
-Do not add quotes unless the value itself includes them.
+For Vercel, deploy the repository as a Vite static site with `npm run build` and `dist` as the
+output directory. With the embedded configuration, leave environment variables unset. If using
+overrides, set the complete list above for the Production environment and trigger a new deployment.
 
 ## 5. First-run and sync checks
 

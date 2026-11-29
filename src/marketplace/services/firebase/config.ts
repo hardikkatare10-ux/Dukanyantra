@@ -6,8 +6,8 @@
  */
 
 import { GoogleAuthProvider, signInWithPopup, signOut, signInAnonymously } from 'firebase/auth';
-import { doc, getDocFromServer } from 'firebase/firestore';
 import { app, auth, db, googleAuthProvider, storage, isFirebaseConfigured } from '../../../lib/firebase';
+import { verifyFirebaseConnection } from '../../../lib/firebaseConnectivity';
 
 export { app, auth, db, googleAuthProvider, storage, isFirebaseConfigured };
 
@@ -71,17 +71,7 @@ export function handleFirestoreError(
  * Validates connection to Firestore from server/client
  */
 export async function validateFirestoreConnection(): Promise<boolean> {
-  if (!db) return false;
-  try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
-    return true;
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.warn('Firestore offline: running in local persistent cache mode.');
-      return false;
-    }
-    return true;
-  }
+  return (await verifyFirebaseConnection()).status === 'CONNECTED';
 }
 
 /**

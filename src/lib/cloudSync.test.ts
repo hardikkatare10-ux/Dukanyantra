@@ -25,12 +25,16 @@ vi.mock("firebase/firestore", () => {
     waitForPendingWrites: async () => {},
     runTransaction: async (_db: any, update: (transaction: any) => Promise<void>) => {
       const ops: Array<() => void> = [];
-      await update({
-        get: async () => ({ exists: () => false }),
+      const result = await update({
+        get: async (ref: any) => ({
+          exists: () => store.has(ref.path),
+          data: () => store.get(ref.path),
+        }),
         set: (ref: any, data: any) => ops.push(() => store.set(ref.path, data)),
         delete: (ref: any) => ops.push(() => store.delete(ref.path)),
       });
       ops.forEach((operation) => operation());
+      return result;
     },
     getDocs: async (col: { path: string }) => {
       const docs = [...store.entries()]
@@ -67,6 +71,38 @@ describe("cloudSync", () => {
     localStorage.setItem("billpro_account_x_products", JSON.stringify([{ id: 1 }]));
     await hydrateFromCloud("u1");
     expect([...store.keys()].some((k) => k.endsWith("billpro_account_x_products"))).toBe(true);
+  });
+
+  it("persists pending writes and resumes them after a reload", async () => {
+    const key = "billpro_account_x_settings";
+    const value = { shopName: "Local shop" };
+    await hydrateFromCloud("u1");
+    localStorage.setItem(key, JSON.stringify(value));
+    queuePush(key, value);
+
+    expect(JSON.parse(localStorage.getItem("bp_sync_pending_u1")!)[key].value).toBe(JSON.stringify(value));
+    stopSync();
+    await hydrateFromCloud("u1");
+
+    const saved = store.get(`users/u1/kv/${key}`);
+    expect(JSON.parse(saved.p)).toEqual(value);
+    expect(JSON.parse(localStorage.getItem("bp_sync_pending_u1")!)).toEqual({});
+  });
+
+  it("stores deletions as timestamped tombstones so stale local copies do not return", async () => {
+    const key = "billpro_account_x_removed";
+    await hydrateFromCloud("u1");
+    localStorage.setItem(key, JSON.stringify({ old: true }));
+    queuePush(key, undefined);
+    expect(await flushPending()).toBe(true);
+    expect(store.get(`users/u1/kv/${key}`)).toMatchObject({ deleted: true });
+
+    stopSync();
+    localStorage.setItem(key, JSON.stringify({ old: true }));
+    localStorage.setItem("bp_sync_meta", JSON.stringify({ [key]: 0 }));
+    await hydrateFromCloud("u1");
+
+    expect(localStorage.getItem(key)).toBeNull();
   });
 
   it("does not automatically upload locally stored invoices during sign-in", async () => {
