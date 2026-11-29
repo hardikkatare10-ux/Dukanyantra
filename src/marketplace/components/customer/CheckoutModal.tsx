@@ -154,7 +154,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ onClose, onOrderPl
         <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100 bg-slate-50">
           <div>
             <h2 className="text-base font-bold text-slate-900">Checkout & Delivery Terms</h2>
-            <p className="text-xs text-slate-500">Store: {currentShop?.name}</p>
+            <p className="text-xs text-slate-500">Selected shop: {currentShop?.name || 'Loading shop details…'}</p>
           </div>
           <button
             onClick={onClose}
@@ -376,7 +376,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ onClose, onOrderPl
             <div className="p-4 bg-slate-50 rounded-xl border border-slate-200 space-y-2 text-xs">
               <div className="flex items-center justify-between text-slate-500 pb-1 border-b border-slate-200 font-semibold uppercase text-[10px]">
                 <span>Price Breakdown</span>
-                <span>Server Verified</span>
+                <span>Rechecked at confirmation</span>
               </div>
               <div className="flex justify-between text-slate-600">
                 <span>Items Subtotal:</span>

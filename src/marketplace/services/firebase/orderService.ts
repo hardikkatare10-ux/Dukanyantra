@@ -13,7 +13,6 @@ import {
   collection,
   doc,
   getDocs,
-  getDoc,
   limit,
   onSnapshot,
   orderBy,
@@ -26,16 +25,14 @@ import {
   type QueryDocumentSnapshot,
   type Unsubscribe,
 } from 'firebase/firestore';
-import { auth, db, isFirebaseConfigured } from '../../../lib/firebase';
+import { getFunctions, httpsCallable } from 'firebase/functions';
+import { app, auth, db, isFirebaseConfigured } from '../../../lib/firebase';
 import { dbStore } from '../db/store';
 import { buildMarketplaceInvoice, getMarketplaceInvoiceBlockReason } from './marketplaceInvoice';
 import { MinorUnits, Order, OrderItemSnapshot, PaymentMethod, UserAddress, UserRole, OrderStatus } from '../../types';
 import {
   canTransitionOrder,
-  generateDeliveryOTP,
-  generateOrderNumber,
 } from '../../utils/formatters';
-import { calculateHaversineDistanceKm } from '../../utils/geo';
 import { adjustMarketplaceCompletedPurchaseAmount } from '../../utils/marketplaceCustomers';
 import { assertFirebaseReachable } from '../../../lib/firebaseConnectivity';
 import { canArchiveShopOrder } from '../../utils/orderArchival';
@@ -43,7 +40,7 @@ import { normalizeFirestoreDate, normalizeOrderStatus, normalizePaymentStatus } 
 
 export interface PlaceOrderInput {
   customerId: string;
-  idempotencyKey?: string;
+  idempotencyKey: string;
   customerName: string;
   customerPhone: string;
   shopId: string;
@@ -58,6 +55,17 @@ export interface OrderPlacementResult {
   order: Order;
   transactionId?: string;
 }
+
+interface PlaceMarketplaceOrderRequest {
+  idempotencyKey: string;
+  selectedShopId: string;
+  items: { listingId: string; productId: string; quantity: number }[];
+  deliveryAddress: UserAddress;
+  paymentMethod: PaymentMethod;
+  notes?: string;
+}
+
+const marketplaceFunctions = getFunctions(app, 'us-central1');
 
 export type CustomerShopOrderCursor = QueryDocumentSnapshot<DocumentData>;
 
@@ -146,6 +154,9 @@ function orderFromFirestore(id: string, data: Record<string, unknown>): Order {
     customerEmail: String(data.customerEmail ?? ''),
     shopId,
     shopName,
+    selectedShopId: String(data.selectedShopId ?? shopId),
+    selectedShopName: String(data.selectedShopName ?? shopName),
+    shopkeeperId: typeof data.shopkeeperId === 'string' ? data.shopkeeperId : undefined,
     shopAddress,
     shopPhone,
     deliveryAddress,
@@ -344,7 +355,14 @@ export async function transitionFirestoreOrderStatus(
     if (!isRetryOfAcceptance) {
       const statusHistory = [
         ...order.statusHistory,
-        { status: targetStatus, timestamp: now, actorId, actorRole, reason: options.reason, note: options.note },
+        {
+          status: targetStatus,
+          timestamp: now,
+          actorId,
+          actorRole,
+          ...(options.reason ? { reason: options.reason } : {}),
+          ...(options.note ? { note: options.note } : {}),
+        },
       ];
       Object.assign(updates, { status: targetStatus, statusHistory, updatedAt: now });
       updatedOrder = { ...order, status: targetStatus, statusHistory, updatedAt: now };
@@ -388,7 +406,7 @@ export async function transitionFirestoreOrderStatus(
         updatedOrder = { ...updatedOrder, paymentStatus: 'completed' };
       }
     }
-    if (actorRole === 'shopkeeper' &&
+    if ((actorRole === 'shopkeeper' || actorRole === 'customer') &&
         (targetStatus === 'cancelled' || targetStatus === 'rejected') &&
         order.paymentStatus === 'authorized') {
       updates.paymentStatus = 'refunded';
@@ -399,7 +417,7 @@ export async function transitionFirestoreOrderStatus(
       updatedOrder = { ...updatedOrder, paymentStatus: 'refunded' };
     }
 
-    const restoreStock = actorRole === 'shopkeeper' &&
+    const restoreStock = (actorRole === 'shopkeeper' || actorRole === 'customer') &&
       (targetStatus === 'cancelled' || targetStatus === 'rejected');
     const productEntries = restoreStock
       ? Array.from(order.items.reduce((map, item) => {
@@ -471,260 +489,21 @@ export async function processAtomicOrder(input: PlaceOrderInput): Promise<OrderP
     throw new Error('Sign in with the customer account that is placing this order.');
   }
 
-  await assertFirebaseReachable();
-
-  // 1. If Firebase is configured and online, execute atomic Firestore transaction
-  if (isFirebaseConfigured && db) {
-    try {
-      const orderNumber = generateOrderNumber();
-      const deliveryOTP = generateDeliveryOTP();
-      const orderId = input.idempotencyKey
-        ? `ord_${input.idempotencyKey}`
-        : 'ord_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7);
-      const idempotencySignature = JSON.stringify({
-        customerId: input.customerId,
-        shopId: input.shopId,
-        paymentMethod: input.paymentMethod,
-        deliveryAddress: input.deliveryAddress,
-        items: input.items
-          .map((item) => ({ productId: item.productId || item.listingId, quantity: item.quantity }))
-          .sort((left, right) => left.productId.localeCompare(right.productId)),
-      });
-
-      const orderRef = doc(db, 'orders', orderId);
-      const shopRef = doc(db, 'shops', input.shopId);
-      const customerProfileRef = doc(db, 'users', input.customerId);
-      const shopCustomerRef = doc(db, 'shops', input.shopId, 'marketplaceCustomers', input.customerId);
-
-      const placedOrder = await runTransaction(db, async (txn) => {
-        const existingOrderSnap = await txn.get(orderRef);
-        if (existingOrderSnap.exists()) {
-          const existingOrder = orderFromFirestore(
-            existingOrderSnap.id,
-            existingOrderSnap.data() as Record<string, unknown>
-          );
-          if (existingOrder.customerId !== input.customerId ||
-              existingOrder.shopId !== input.shopId ||
-              existingOrder.idempotencySignature !== idempotencySignature) {
-            throw new Error('This order submission key was already used for different order details.');
-          }
-          return existingOrder;
-        }
-        // A. Read shop document
-        const shopSnap = await txn.get(shopRef);
-        if (!shopSnap.exists()) {
-          throw new Error('Merchant shop does not exist or has been removed.');
-        }
-        const shopData = shopSnap.data();
-        const [customerProfileSnap, shopCustomerSnap] = await Promise.all([
-          txn.get(customerProfileRef),
-          txn.get(shopCustomerRef),
-        ]);
-        const customerProfile = customerProfileSnap.exists() ? customerProfileSnap.data() : {};
-        const existingShopCustomer = shopCustomerSnap.exists() ? shopCustomerSnap.data() : {};
-        const canonicalName = String(customerProfile.name || existingShopCustomer.name || input.customerName || '');
-        const canonicalPhone = String(customerProfile.phone || existingShopCustomer.phone || input.customerPhone || input.deliveryAddress.phoneNumber || '');
-        const canonicalEmail = String(customerProfile.email || existingShopCustomer.email || auth.currentUser?.email || '');
-        if (shopData.deliverySettings && shopData.deliverySettings.isAcceptingOrders === false) {
-          throw new Error('This shop is currently not accepting new orders.');
-        }
-        const shopCoordinates = shopData.address?.coordinates;
-        const customerCoordinates = input.deliveryAddress.coordinates;
-        if (!shopCoordinates) {
-          throw new Error('This shop must add its location before accepting online orders.');
-        }
-        if (!customerCoordinates) {
-          throw new Error('Select a delivery address with a map location to check the 10 km delivery limit.');
-        }
-        const distanceKm = calculateHaversineDistanceKm(
-          Number(shopCoordinates.latitude),
-          Number(shopCoordinates.longitude),
-          customerCoordinates.latitude,
-          customerCoordinates.longitude
-        );
-        const allowedRadiusKm = Math.min(
-          Number(shopData.deliverySettings?.serviceRadiusKm) || 10,
-          10
-        );
-        if (distanceKm > allowedRadiusKm) {
-          throw new Error(
-            `This address is ${distanceKm.toFixed(1)} km from ${shopData.name || 'the shop'}. Delivery is available only within ${allowedRadiusKm} km.`
-          );
-        }
-
-        // B. Read all product documents to lock and validate price + stock
-        const productRefs = input.items.map((item) =>
-          doc(db, 'products', item.productId || item.listingId)
-        );
-        const productSnaps = await Promise.all(productRefs.map((ref) => txn.get(ref)));
-
-        let calculatedSubtotalPaise = 0;
-        let calculatedGstPaise = 0;
-        const itemSnapshots: OrderItemSnapshot[] = [];
-
-        for (let i = 0; i < input.items.length; i++) {
-          const item = input.items[i];
-          const snap = productSnaps[i];
-
-          if (!snap.exists()) {
-            throw new Error(`Product ${item.productId} is no longer available.`);
-          }
-
-          const pData = snap.data();
-          const currentStock = Number(pData.stockQuantity ?? 0);
-
-          if (currentStock < item.quantity) {
-            throw new Error(
-              `Insufficient stock for "${pData.name}". Available: ${currentStock}, requested: ${item.quantity}.`
-            );
-          }
-
-          // Authoritative price directly from database
-          const authoritativeUnitPrice: MinorUnits = Number(pData.shopPrice || 0);
-          const lineTotal = authoritativeUnitPrice * item.quantity;
-          calculatedSubtotalPaise += lineTotal;
-
-          const gstRate = Number(pData.standardGSTRate);
-          if (!Number.isFinite(gstRate) || gstRate < 0 || gstRate > 100) {
-            throw new Error(`GST rate is missing or invalid for "${pData.name || 'this product'}". The order cannot be invoiced safely.`);
-          }
-          const lineGst = Math.round((lineTotal * gstRate) / (100 + gstRate));
-          calculatedGstPaise += lineGst;
-
-          itemSnapshots.push({
-            id: 'item_' + (i + 1),
-            productId: snap.id,
-            productName: pData.name || 'Product',
-            unit: pData.unit || '1 unit',
-            unitPrice: authoritativeUnitPrice,
-            quantity: item.quantity,
-            subtotal: lineTotal,
-            gstRate,
-            gstAmount: lineGst,
-            imageUrl: pData.imageUrl || '',
-          });
-
-          // C. Atomic Stock Deduction
-          const newStock = currentStock - item.quantity;
-          txn.update(productRefs[i], {
-            stockQuantity: newStock,
-            isAvailable: newStock > 0,
-            updatedAt: new Date().toISOString(),
-            stockAdjustmentOrderId: orderId,
-            stockAdjustmentItemIndex: i,
-          });
-        }
-
-        // Delivery fee calculation
-        const baseDelivery = shopData.deliverySettings?.baseDeliveryCharge ?? 3000;
-        const freeDeliveryThreshold = shopData.deliverySettings?.freeDeliveryThreshold ?? 50000;
-        const deliveryCharge =
-          calculatedSubtotalPaise >= freeDeliveryThreshold ? 0 : baseDelivery;
-        const packingCharge = 0;
-        const finalGrandTotal = calculatedSubtotalPaise + deliveryCharge + packingCharge;
-        const shopAddress = shopData.address;
-
-        const orderRecord: Order = {
-          id: orderId,
-          idempotencySignature,
-          orderNumber,
-          customerId: input.customerId,
-          customerName: canonicalName,
-          customerPhone: canonicalPhone,
-          customerEmail: canonicalEmail,
-          shopId: input.shopId,
-          shopName: shopData.name || 'Neighborhood Store',
-          shopPhone: shopData.phone || '',
-          shopAddress: typeof shopAddress === 'string'
-            ? shopAddress
-            : [shopAddress?.street, shopAddress?.locality, shopAddress?.city, shopAddress?.pincode]
-                .filter(Boolean)
-                .join(', '),
-          deliveryAddress: input.deliveryAddress,
-          items: itemSnapshots,
-          itemCount: itemSnapshots.reduce((sum, item) => sum + item.quantity, 0),
-          subtotal: calculatedSubtotalPaise,
-          deliveryCharge,
-          gstTotal: calculatedGstPaise,
-          platformCommission: Math.round((calculatedSubtotalPaise * 5) / 100),
-          totalAmount: finalGrandTotal,
-          status: 'pending_confirmation',
-          paymentMethod: input.paymentMethod,
-          paymentStatus: input.paymentMethod === 'cash_on_delivery' ? 'pending' : 'authorized',
-          statusHistory: [
-            {
-              status: 'pending_confirmation',
-              timestamp: new Date().toISOString(),
-              actorId: input.customerId,
-              actorRole: 'customer',
-              note: 'Order placed by customer via NearBasket marketplace checkout.',
-            },
-          ],
-          delivery: {
-            orderId,
-            shopId: input.shopId,
-            deliveryAgentName: `${shopData.name || 'Neighborhood Store'} Staff`,
-            deliveryAgentPhone: shopData.phone || '',
-            assignedAt: new Date().toISOString(),
-            otpCode: deliveryOTP,
-            otpVerified: false,
-          },
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
-          estimatedDeliveryTime: new Date(Date.now() + 35 * 60 * 1000).toISOString(),
-        };
-
-        // D. Create authoritative order document
-        txn.set(orderRef, orderRecord);
-        txn.set(shopCustomerRef, {
-          customerId: input.customerId,
-          customerAccountId: input.customerId,
-          shopId: input.shopId,
-          shopkeeperId: String(shopData.ownerId || ''),
-          ...(canonicalName ? { name: canonicalName } : {}),
-          ...(canonicalPhone ? { phone: canonicalPhone } : {}),
-          ...(canonicalEmail ? { email: canonicalEmail } : {}),
-          customerRegisteredAt: String(customerProfile.createdAt || existingShopCustomer.customerRegisteredAt || orderRecord.createdAt),
-          source: 'marketplace',
-          firstOrderAt: shopCustomerSnap.exists()
-            ? shopCustomerSnap.data().firstOrderAt || orderRecord.createdAt
-            : orderRecord.createdAt,
-          lastOrderAt: orderRecord.createdAt,
-          lastOrderId: orderId,
-          lastDeliveryAddress: input.deliveryAddress,
-          deliveryInstructions: input.notes?.trim() || '',
-          totalOrderCount: Number(existingShopCustomer.totalOrderCount ?? 0) + 1,
-          completedPurchaseAmount: Number(existingShopCustomer.completedPurchaseAmount ?? 0),
-          createdAt: shopCustomerSnap.exists()
-            ? shopCustomerSnap.data().createdAt || orderRecord.createdAt
-            : orderRecord.createdAt,
-          ...(existingShopCustomer.metricsUpdatedOrderId
-            ? { metricsUpdatedOrderId: existingShopCustomer.metricsUpdatedOrderId }
-            : {}),
-        });
-
-        return orderRecord;
-      });
-
-      // Mirror to local DB store for instantaneous responsive UI & offline query
-      try {
-        dbStore.addExternalOrder(placedOrder);
-      } catch {
-        // Local mirror error non-fatal
-      }
-
-      return {
-        success: true,
-        order: placedOrder,
-        transactionId: orderId,
-      };
-    } catch (firestoreErr) {
-      console.error('Firestore order placement failed:', firestoreErr);
-      throw firestoreErr instanceof Error
-        ? firestoreErr
-        : new Error('Could not place the order in the marketplace. Please try again.');
-    }
+  const placeOrder = httpsCallable<PlaceMarketplaceOrderRequest, OrderPlacementResult>(
+    marketplaceFunctions,
+    'placeMarketplaceOrder'
+  );
+  const response = await placeOrder({
+    idempotencyKey: input.idempotencyKey,
+    selectedShopId: input.shopId,
+    items: input.items,
+    deliveryAddress: input.deliveryAddress,
+    paymentMethod: input.paymentMethod,
+    notes: input.notes,
+  });
+  if (!response.data.success || !response.data.order?.id) {
+    throw new Error('The marketplace did not confirm the order. Please retry with the same checkout session.');
   }
-
-  throw new Error('Marketplace cloud sync is unavailable. Please check your connection and try again.');
+  dbStore.addExternalOrder(response.data.order);
+  return response.data;
 }

@@ -269,6 +269,9 @@ export interface Order {
   customerEmail?: string;
   shopId: string;
   shopName: string;
+  selectedShopId?: string;
+  selectedShopName?: string;
+  shopkeeperId?: string;
   shopAddress: string;
   shopPhone: string;
   deliveryAddress: UserAddress;

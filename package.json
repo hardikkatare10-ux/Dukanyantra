@@ -18,7 +18,7 @@
     "backend": "node server/index.js",
     "start": "node server/index.js",
     "validate:ai": "node scripts/validate-ai-discoverability.mjs",
-    "test": "vitest run src",
+    "test": "vitest run src functions/src",
     "test:watch": "vitest"
   },
   "dependencies": {

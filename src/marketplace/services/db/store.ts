@@ -30,7 +30,6 @@ import {
   UserRole,
 } from '../../types';
 import {
-  calculateGST,
   canTransitionOrder,
   generateDeliveryOTP,
   generateInvoiceNumber,
@@ -961,7 +960,8 @@ class RelationalDatabaseStore {
 
       const effectiveUnitPrice = listing.salePrice && listing.salePrice > 0 ? listing.salePrice : listing.shopPrice;
       const itemSubtotal = effectiveUnitPrice * item.quantity;
-      const itemGst = calculateGST(itemSubtotal, listing.product.standardGSTRate);
+      const gstRate = listing.product.standardGSTRate;
+      const itemGst = Math.round((itemSubtotal * gstRate) / (100 + gstRate));
 
       subtotal += itemSubtotal;
       gstTotal += itemGst;
@@ -1002,7 +1002,7 @@ class RelationalDatabaseStore {
       deliveryCharge = 0;
     }
 
-    const totalAmount = subtotal + deliveryCharge + gstTotal;
+    const totalAmount = subtotal + deliveryCharge;
 
     return {
       valid: true,

@@ -569,15 +569,24 @@ service cloud.firestore {
         return orderId is string
           && exists(orderPath)
           && existsAfter(orderPath)
-          && isVerifiedShopOperator(existing().shopId)
           && previousOrder.shopId == existing().shopId
-          && previousOrder.status in [
-            'pending_confirmation', 'accepted', 'preparing',
-            'ready_for_dispatch', 'out_for_delivery', 'cancellation_requested'
-          ]
           && restoredOrder.status in ['cancelled', 'rejected']
           && restoredOrder.shopId == existing().shopId
           && restoredOrder.paymentStatus != 'completed'
+          && (
+            (
+              isVerifiedShopOperator(existing().shopId)
+              && previousOrder.status in [
+                'pending_confirmation', 'accepted', 'preparing',
+                'ready_for_dispatch', 'out_for_delivery', 'cancellation_requested'
+              ]
+            )
+            || (
+              previousOrder.customerId == request.auth.uid
+              && previousOrder.status == 'pending_confirmation'
+              && restoredOrder.status == 'cancelled'
+            )
+          )
           && restoredOrder.stockRestoration is map
           && restoredOrder.stockRestoration[productId] is map
           && restoredOrder.stockRestoration[productId].quantity is number
@@ -665,6 +674,114 @@ service cloud.firestore {
           && getAfter(invoicePath).data.grandTotal == incoming().invoice.grandTotal;
       }
 
+      function hasValidStatusHistoryAppend(actorRole) {
+        let history = incoming().statusHistory;
+        let previousHistory = existing().get('statusHistory', []);
+        let latest = history[history.size() - 1];
+        return history is list
+          && previousHistory is list
+          && history.size() == previousHistory.size() + 1
+          && latest.status == incoming().status
+          && latest.actorId == request.auth.uid
+          && latest.actorRole == actorRole
+          && latest.keys().hasOnly(['status', 'timestamp', 'actorId', 'actorRole', 'reason', 'note'])
+          && latest.timestamp is string;
+      }
+
+      function validCustomerStatusChange() {
+        return isSignedIn()
+          && existing().customerId == request.auth.uid
+          && (
+            (existing().status == 'pending_confirmation' && incoming().status == 'cancelled')
+            || (existing().status == 'delivered' && incoming().status == 'return_requested')
+          )
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'statusHistory', 'updatedAt', 'cancellationReason',
+            'paymentStatus', 'stockRestoration'
+          ])
+          && hasValidStatusHistoryAppend('customer')
+          && (
+            (incoming().status != 'cancelled'
+              && !incoming().diff(existing()).affectedKeys().hasAny(['stockRestoration']))
+            || (incoming().status == 'cancelled' && incoming().stockRestoration is map)
+          )
+          && (
+            !incoming().diff(existing()).affectedKeys().hasAny(['paymentStatus'])
+            || (incoming().status == 'cancelled'
+              && existing().paymentStatus == 'authorized'
+              && incoming().paymentStatus == 'refunded')
+          );
+      }
+
+      function validShopkeeperStatusChange() {
+        return isVerifiedShopOperator(existing().shopId)
+          && (
+            (existing().status == 'pending_confirmation'
+              && incoming().status in ['accepted', 'rejected', 'cancelled'])
+            || (existing().status == 'accepted'
+              && incoming().status in ['preparing', 'cancelled'])
+            || (existing().status == 'preparing'
+              && incoming().status in ['ready_for_dispatch', 'cancelled'])
+            || (existing().status == 'ready_for_dispatch'
+              && incoming().status in ['out_for_delivery', 'cancelled'])
+            || (existing().status == 'out_for_delivery'
+              && incoming().status in ['delivered', 'cancelled'])
+            || (existing().status == 'cancellation_requested'
+              && incoming().status in ['accepted', 'preparing', 'cancelled'])
+          )
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'statusHistory', 'updatedAt', 'invoice', 'invoiceIssue',
+            'delivery', 'paymentStatus', 'stockRestoration'
+          ])
+          && hasValidStatusHistoryAppend('shopkeeper')
+          && (
+            (!(incoming().status in ['cancelled', 'rejected'])
+              && !incoming().diff(existing()).affectedKeys().hasAny(['stockRestoration']))
+            || (incoming().status in ['cancelled', 'rejected']
+              && incoming().stockRestoration is map)
+          )
+          && (
+            !incoming().diff(existing()).affectedKeys().hasAny(['delivery'])
+            || (incoming().status == 'out_for_delivery'
+              && incoming().delivery.shopId == existing().delivery.shopId
+              && incoming().delivery.orderId == existing().delivery.orderId
+              && incoming().delivery.diff(existing().delivery).affectedKeys().hasOnly(['dispatchedAt']))
+            || (incoming().status == 'delivered'
+              && incoming().delivery.shopId == existing().delivery.shopId
+              && incoming().delivery.orderId == existing().delivery.orderId
+              && incoming().delivery.otpVerified == true
+              && incoming().delivery.diff(existing().delivery).affectedKeys().hasOnly(['deliveredAt', 'otpVerified']))
+          )
+          && (
+            !incoming().diff(existing()).affectedKeys().hasAny(['invoice'])
+            || (incoming().status == 'accepted' && invoiceReferenceIsBackedByShopInvoice())
+          )
+          && (
+            !incoming().diff(existing()).affectedKeys().hasAny(['paymentStatus'])
+            || (
+              incoming().status == 'delivered'
+              && existing().paymentMethod == 'cash_on_delivery'
+              && incoming().paymentStatus == 'completed'
+            )
+            || (
+              incoming().status in ['cancelled', 'rejected']
+              && existing().paymentStatus == 'authorized'
+              && incoming().paymentStatus == 'refunded'
+            )
+          );
+      }
+
+      function validInvoiceRetry() {
+        return isVerifiedShopOperator(existing().shopId)
+          && existing().status == 'accepted'
+          && incoming().status == 'accepted'
+          && incoming().diff(existing()).affectedKeys().hasOnly(['invoice', 'invoiceIssue'])
+          && (
+            !incoming().diff(existing()).affectedKeys().hasAny(['invoice'])
+            || invoiceReferenceIsBackedByShopInvoice()
+          );
+      }
+
       // Customers read their own orders; Shopkeepers read orders placed with their shop
       allow get: if isSignedIn() && (
         resource.data.customerId == request.auth.uid
@@ -678,31 +795,14 @@ service cloud.firestore {
         || isAdmin()
       );
 
-      // Authenticated customers can place orders with validated non-negative total
-      allow create: if isSignedIn()
-        && incoming().customerId == request.auth.uid
-        && exists(/databases/$(database)/documents/shops/$(incoming().shopId))
-        && get(/databases/$(database)/documents/shops/$(incoming().shopId)).data.verificationStatus == 'verified'
-        && get(/databases/$(database)/documents/shops/$(incoming().shopId)).data.deliverySettings.isAcceptingOrders == true
-        && incoming().totalAmount is number && incoming().totalAmount > 0;
+      // Order creation runs through the authenticated Cloud Function, which validates
+      // shop ownership, product pricing, stock, and idempotency in one Admin transaction.
+      allow create: if false;
 
-      // Order status updates:
-      // Customer: cancellation / return request on own order
-      // Shopkeeper: order status lifecycle (accepted, preparing, out_for_delivery, delivered)
       allow update: if isSignedIn() && (
-        (existing().customerId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'statusHistory', 'updatedAt', 'cancellationReason']))
-        || (
-          isVerifiedShopOperator(existing().shopId)
-          && incoming().diff(existing()).affectedKeys().hasOnly([
-            'status', 'statusHistory', 'updatedAt', 'invoice', 'invoiceIssue', 'delivery', 'paymentStatus', 'stockRestoration'
-          ])
-          && (!incoming().diff(existing()).affectedKeys().hasAny(['stockRestoration'])
-            || (incoming().status in ['cancelled', 'rejected'] && incoming().stockRestoration is map))
-          && (
-            !incoming().diff(existing()).affectedKeys().hasAny(['invoice'])
-            || invoiceReferenceIsBackedByShopInvoice()
-          )
-        )
+        validCustomerStatusChange()
+        || validShopkeeperStatusChange()
+        || validInvoiceRetry()
         || (
           isVerifiedShopOperator(existing().shopId)
           && (

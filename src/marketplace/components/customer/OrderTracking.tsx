@@ -46,6 +46,11 @@ const ORDER_STAGES: { status: OrderStatus; label: string; description: string }[
     description: 'Shop staff packaging items',
   },
   {
+    status: 'ready_for_dispatch',
+    label: 'Ready for Pickup',
+    description: 'The shop has packed your order',
+  },
+  {
     status: 'out_for_delivery',
     label: 'Out for Delivery',
     description: 'Staff en route to doorstep',
@@ -74,12 +79,13 @@ export const OrderTracking: React.FC<OrderTrackingProps> = ({
       case 'accepted':
         return 1;
       case 'preparing':
-      case 'ready_for_dispatch':
         return 2;
-      case 'out_for_delivery':
+      case 'ready_for_dispatch':
         return 3;
-      case 'delivered':
+      case 'out_for_delivery':
         return 4;
+      case 'delivered':
+        return 5;
       default:
         return 0;
     }

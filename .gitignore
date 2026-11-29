@@ -15,6 +15,7 @@ dist/
 dist-ssr/
 build/
 out/
+functions/lib/
 release/
 public/downloads/Dukan Yantra Setup.exe
 *.tsbuildinfo

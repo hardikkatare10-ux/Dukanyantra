@@ -24,7 +24,24 @@ function getErrorCode(error: unknown): string {
 }
 
 function getErrorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+  if (error instanceof Error) return error.message;
+  if (typeof error === "object" && error !== null && "message" in error) {
+    return String(error.message);
+  }
+  return String(error);
+}
+
+function getActionableErrorMessage(code: string, error: unknown): string {
+  const message = getErrorMessage(error);
+  if (code.endsWith("permission-denied") && /permission denied on the service/i.test(message)) {
+    return "Google is blocking Firestore at the API/service level. Enable the Cloud Firestore API " +
+      "and allow firestore.googleapis.com for this Firebase API key and the deployed site's HTTP referrer.";
+  }
+  if (code.endsWith("permission-denied")) {
+    return "Firestore denied the server check. Verify deployed Firestore rules allow the public " +
+      "test/connectivity read; do not broaden access to business data.";
+  }
+  return `Firestore server check failed (${code}): ${message}`;
 }
 
 function isRetryableError(code: string): boolean {
@@ -75,7 +92,7 @@ export async function verifyFirebaseConnection(force = false): Promise<FirebaseC
       const result: FirebaseConnectionResult = {
         status: "ERROR",
         errorCode,
-        message: `Firestore server check failed (${errorCode}): ${getErrorMessage(error)}`,
+        message: getActionableErrorMessage(errorCode, error),
         retryable: isRetryableError(errorCode),
       };
       lastCheckResult = result;

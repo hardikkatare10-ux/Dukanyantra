@@ -77,6 +77,20 @@ describe("Firebase connectivity probe", () => {
     });
   });
 
+  it("explains Firestore service-level denials separately from document-rule denials", async () => {
+    firestoreMocks.getDocFromServer.mockRejectedValue({
+      code: "firestore/permission-denied",
+      message: "PERMISSION_DENIED: Permission denied on the service",
+    });
+    const { verifyFirebaseConnection } = await loadConnectivity();
+
+    await expect(verifyFirebaseConnection()).resolves.toMatchObject({
+      status: "ERROR",
+      message: expect.stringContaining("API/service level"),
+      retryable: false,
+    });
+  });
+
   it("returns an explicit timeout instead of staying in a pending check", async () => {
     vi.useFakeTimers();
     firestoreMocks.getDocFromServer.mockImplementation(() => new Promise(() => {}));

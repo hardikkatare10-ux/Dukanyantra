@@ -13,9 +13,16 @@ The current sync design stores each account's app data under:
 - `users/{Firebase Auth UID}/kv/{key}` — synced app data
 - `users/{Firebase Auth UID}/kv/{key}~1`, `~2`, etc. — chunks for large values
 
-This is account backup/sync of app state. It is not yet a normalized, multi-shop cloud database;
-it does not automatically make separate users share products or inventory. Each signed-in Firebase
-UID has its own private sync area. Do not use this design alone for a shared marketplace.
+The `kv` path is private per-user app backup. NearBasket and Dukan Yantra also share normalized
+marketplace collections in this same project and named database:
+
+- `shops/{shopId}` — canonical shop and owner identity
+- `products/{productId}` — shop-owned catalogue and inventory
+- `orders/{orderId}` — customer order, assigned `shopId`/`selectedShopId`, `shopkeeperId`,
+  price snapshots, status history, and delivery data
+- `shops/{shopId}/marketplaceCustomers/{customerId}` — shop-scoped customer metrics
+
+The shop ID is the routing key. Orders are not broadcast to every shop.
 
 ## 1. Keep the existing Firebase project and web app
 
@@ -66,7 +73,71 @@ user's profile and `kv` sync data, and separately define public catalog/health r
 shop, product, order, and verification workflows. Review those rules alongside app changes; do not
 use open test-mode rules in production.
 
-## 3. Run locally
+## 3. Deploy the marketplace order function
+
+NearBasket submits orders through the authenticated `placeMarketplaceOrder` Cloud Function in
+`functions/src/index.ts` (Node.js 22). It runs a Firestore transaction against the existing named
+database, validates the signed-in customer, selected verified shop and assigned approved shopkeeper,
+checks that every product belongs to that shop, calculates current prices/tax/delivery, and deducts
+stock atomically. Listed product prices already include GST; the server records the included tax
+portion without adding it to the customer's total a second time. The request key makes retries
+idempotent. Direct client order creation is denied by the Firestore rules.
+
+Deploy the function and rules to the existing project (Cloud Functions deployment requires the
+project's Functions APIs and billing enabled):
+
+```bash
+npm --prefix functions install
+npm --prefix functions run build
+npx firebase-tools deploy --only functions:placeMarketplaceOrder,firestore:rules --project gen-lang-client-0191488879
+```
+
+The function uses the deployed Firebase runtime identity; no service-account key or additional
+Vercel secret is needed. It is pinned to the existing named database ID in the function source.
+Keep that ID aligned with `firebase.json` and `firebase-applet-config.json`.
+
+Shop acceptance/rejection, fulfillment transitions, and customer cancellation are real-time
+Firestore updates protected by the rules. Cancellation/rejection restores reserved inventory once.
+The dashboard and customer order views use Firestore listeners for in-app updates; Firebase Cloud
+Messaging push notifications are not configured and are not claimed here.
+
+To run the disposable five-shop callable and rules checks locally in PowerShell, with JDK 21+
+installed for the emulators:
+
+```powershell
+$env:RUN_FIREBASE_EMULATOR_INTEGRATION = "true"
+npx firebase-tools emulators:exec --only auth,firestore,functions --project demo-order-test "npm test"
+Remove-Item Env:RUN_FIREBASE_EMULATOR_INTEGRATION
+```
+
+The emulator test creates test-only accounts, shops A–D and XYZ, and disposable products. It checks
+that XYZ receives exactly one order, other shops receive none, an idempotent retry reserves stock
+only once, a mismatched shop product is rejected, and unrelated shopkeepers cannot read or accept
+the order.
+
+## 4. Repair the current production API-key denial
+
+The production URL `https://dukanyantra.vercel.app/` was checked from its own browser origin. A
+read-only Firestore health request returned HTTP 403 `PERMISSION_DENIED: Permission denied on the
+service` for `firestore.googleapis.com`. This is a Google API/service access denial, not a Firestore
+document-rule denial. The app is therefore correctly not treating the cloud as connected.
+
+In Google Cloud Console > APIs & Services:
+
+1. Confirm **Cloud Firestore API** is enabled for project `gen-lang-client-0191488879`.
+2. Open the API key used in `firebase-applet-config.json`. Its application restrictions must allow
+   `https://dukanyantra.vercel.app/*`; include any other real production domains if they are used.
+3. If API restrictions are enabled, include Cloud Firestore API (`firestore.googleapis.com`) and
+   Firebase Authentication APIs (`identitytoolkit.googleapis.com` and
+   `securetoken.googleapis.com`) used by the app. Do not remove restrictions broadly.
+4. Retest the health check from the deployed site origin after the key/API change. A Firestore
+   rules issue should be investigated separately and must not be fixed by opening business data.
+
+The production browser also reported Google Maps `NoApiKeys`/`InvalidKey` warnings. Configure a
+valid `VITE_GOOGLE_MAPS_API_KEY` in Vercel, restricted to the deployed referrer and required Maps
+APIs, if Maps geocoding/autocomplete is needed. This is separate from Firestore connectivity.
+
+## 5. Run locally
 
 ```bash
 npm install
@@ -80,13 +151,13 @@ npm run build
 npm test
 ```
 
-## 4. Configure production hosting
+## 6. Configure production hosting
 
 For Vercel, deploy the repository as a Vite static site with `npm run build` and `dist` as the
 output directory. With the embedded configuration, leave environment variables unset. If using
 overrides, set the complete list above for the Production environment and trigger a new deployment.
 
-## 5. First-run and sync checks
+## 7. First-run and sync checks
 
 - Use the same Firebase project in local development and production.
 - Confirm Email/Password authentication is enabled.
@@ -95,14 +166,9 @@ overrides, set the complete list above for the Production environment and trigge
 - Check DevTools Console and Firebase Console > Firestore > Usage if sync fails.
 - Do not test destructive reset/wipe actions with real business data.
 
-## Important limitations and next step
+## Remaining verification limits
 
-The app currently uses localStorage as its business-data model and mirrors keys beginning with
-`billpro_` to Firestore after a debounce. It is suitable for per-account backup/sync when all
-updates go through the synced setters. Direct localStorage writes may not be synced unless they
-also call `queuePush`.
-
-For true multi-device collaboration among multiple staff under one shop, or for a customer-facing
-marketplace that must read the shop's inventory, change the data model to shop-scoped Firestore
-collections such as `shops/{shopId}/products/{productId}` and enforce owner/staff permissions with
-trusted membership documents. Do not simply make user data public or relax the rules.
+The deployed production-origin health request is currently blocked before Firestore rules are
+evaluated. Authenticated production reads/writes and a five-shop production order test require the
+API-key/service restriction to be corrected and disposable test accounts to be available. Do not
+test against real customer orders or stock.

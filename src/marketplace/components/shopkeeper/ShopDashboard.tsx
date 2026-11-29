@@ -71,8 +71,9 @@ export const ShopDashboard: React.FC<ShopDashboardProps> = ({
   const actorId = auth.currentUser?.uid || shop.ownerId;
   const archiveInProgressRef = useRef(false);
   const isClosedForFulfillment = (order: Order) => ['cancelled','rejected'].includes(order.status);
-  const currentOrders = orders.filter((order) => !order.shopArchived && !isClosedForFulfillment(order));
-  const closedOrArchivedOrders = orders.filter((order) => order.shopArchived || isClosedForFulfillment(order));
+  const shopOrders = orders.filter((order) => order.shopId === shop.id);
+  const currentOrders = shopOrders.filter((order) => !order.shopArchived && !isClosedForFulfillment(order));
+  const closedOrArchivedOrders = shopOrders.filter((order) => order.shopArchived || isClosedForFulfillment(order));
   const visibleOrders = showArchivedOrders ? closedOrArchivedOrders : currentOrders;
 
   useEffect(() => {
@@ -431,12 +432,16 @@ export const ShopDashboard: React.FC<ShopDashboardProps> = ({
                       <span className="text-sm font-extrabold text-slate-900 font-tabular">
                         Order #{order.orderNumber}
                       </span>
+                      <span className="text-[10px] font-mono text-slate-500">{order.id}</span>
                       <span className="text-slate-300">·</span>
                       <span className="text-xs text-slate-500">
-                        {new Date(order.createdAt).toLocaleTimeString('en-IN', {
+                        {new Date(order.createdAt).toLocaleString('en-IN', {
                           hour: '2-digit',
                           minute: '2-digit',
                           hour12: true,
+                          day: 'numeric',
+                          month: 'short',
+                          year: 'numeric',
                         })}
                       </span>
                       {order.invoice?.billPilotInvoiceId && (
@@ -507,6 +512,9 @@ export const ShopDashboard: React.FC<ShopDashboardProps> = ({
                       <p className="font-semibold text-slate-700">Payment & Delivery</p>
                       <p className="text-slate-600 mt-0.5">
                         Method: <strong className="capitalize">{order.paymentMethod.replace(/_/g, ' ')}</strong>
+                      </p>
+                      <p className="text-slate-600">
+                        Payment status: <strong className="capitalize">{order.paymentStatus.replace(/_/g, ' ')}</strong>
                       </p>
                       <p className="text-slate-600">
                         Total Value:{' '}
@@ -594,7 +602,7 @@ export const ShopDashboard: React.FC<ShopDashboardProps> = ({
                           disabled={isUpdatingOrder}
                           className="px-3.5 py-1.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors cursor-pointer"
                         >
-                          Mark Ready for Dispatch
+                          Mark Ready for Pickup
                         </button>
                       )}
 
